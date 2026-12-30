@@ -1,0 +1,81 @@
+name: Build and Release OpenTrainer
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  test-and-build-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Type-check and build frontend
+        run: npm run build
+
+      - name: Run Rust core tests
+        run: cargo test --workspace
+
+      - name: Build OpenTrainer GUI and gt-ctl CLI (release)
+        run: |
+          npx tauri build --no-bundle
+          cargo build --release --bin gt-ctl
+
+      - name: Package portable ZIP and SHA256SUMS
+        shell: pwsh
+        run: |
+          $outDir = "release-portable"
+          New-Item -ItemType Directory -Force -Path $outDir | Out-Null
+          Copy-Item "target/release/OpenTrainer.exe" "$outDir/OpenTrainer.exe"
+          Copy-Item "target/release/gt-ctl.exe" "$outDir/gt-ctl.exe"
+          Copy-Item "README.md" "$outDir/README.md"
+          Copy-Item "CHANGELOG.md" "$outDir/CHANGELOG.md"
+          $zipName = "OpenTrainer-windows-x64-portable.zip"
+          Compress-Archive -Path "$outDir/*" -DestinationPath $zipName -Force
+          $hashes = @(
+            Get-FileHash "$outDir/OpenTrainer.exe" -Algorithm SHA256
+            Get-FileHash "$outDir/gt-ctl.exe" -Algorithm SHA256
+            Get-FileHash $zipName -Algorithm SHA256
+          ) | ForEach-Object { "$($_.Hash.ToLower())  $(Split-Path $_.Path -Leaf)" }
+          $hashes | Set-Content -Encoding UTF8 "SHA256SUMS.txt"
+          Get-Content "SHA256SUMS.txt"
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: OpenTrainer-windows-x64
+          path: |
+            OpenTrainer-windows-x64-portable.zip
+            SHA256SUMS.txt
+
+      - name: Create GitHub Release on tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            OpenTrainer-windows-x64-portable.zip
+            SHA256SUMS.txt
